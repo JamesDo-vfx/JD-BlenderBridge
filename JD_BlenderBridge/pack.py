@@ -12,10 +12,8 @@ else:
         bpy.utils.register_class(JD_OT_component)''').replace('        bpy.utils.unregister_class(JD_PT_bridge)','        bpy.utils.unregister_class(JD_PT_bridge)\n        bpy.utils.unregister_class(JD_OT_component)')
 insert='    JD_WORKER = '+repr((d/'jd_component.py').read_text())+'\n'+textwrap.indent((d/'jd_export.py').read_text(),'    ')+'\n'
 src=base.replace('    class JD_OT_bridge',insert+'    class JD_OT_bridge')
-src=src.replace('(1, 1, 0)','(1, 1, 2)').replace('(1, 1, 1)','(1, 1, 2)')
-src=src.replace('(1, 1, 2)','(1, 1, 3)')
-src=src.replace('(1, 1, 3)','(1, 1, 4)')
-src=src.replace('(1, 1, 4)','(1, 1, 5)')
+import re
+src=re.sub(r'"version":\(1, 1, \d+\)', '"version":(1, 1, 6)',src,count=1)
 compile(src,'addon','exec')
 (d/'jd_blenderbridge.py').write_text(src,encoding='utf8')
 

@@ -168,11 +168,56 @@ def jd_generate(context,folder,asset,selection,hy):
                 else:dst.unlink(missing_ok=True)
             raise
 
+def jd_houdini_installs():
+    import hashlib
+    found={}
+    def add(path,hint=''):
+        if not path:return
+        exe=Path(os.path.expandvars(str(path).strip('"')))
+        if not exe.is_absolute():return
+        if exe.is_dir():exe=exe/'bin'/'hython.exe'
+        if exe.name.lower() not in ('hython.exe','hython') or not exe.is_file():return
+        exe=exe.resolve()
+        match=re.search(r'(?i)houdini[ _-]*(\d+(?:\.\d+){1,3})',exe.parent.parent.name)
+        label=match.group(1) if match else hint
+        if re.fullmatch(r'\d+\.\d+\.0\.\d+',label):
+            label='.'.join(label.split('.')[:2]+label.split('.')[-1:])
+        if exe not in found or label:found[exe]=label
+        return exe
+    preferred=add(os.environ.get('JD_HYTHON'))
+    add(os.environ.get('HFS'))
+    if os.name=='nt':
+        import winreg
+        for hive in (winreg.HKEY_LOCAL_MACHINE,winreg.HKEY_CURRENT_USER):
+            try:
+                with winreg.OpenKey(hive,r'SOFTWARE\Side Effects Software\Houdini') as key:
+                    for i in range(winreg.QueryInfoKey(key)[1]):
+                        version,path,_=winreg.EnumValue(key,i)
+                        if re.fullmatch(r'\d+(?:\.\d+){1,3}',version) and isinstance(path,str):add(path,version)
+            except OSError:pass
+        root=Path(os.environ.get('ProgramW6432') or os.environ.get('ProgramFiles','C:/Program Files'))/'Side Effects Software'
+        for exe in root.glob('Houdini*/bin/hython.exe'):add(exe)
+    items=[]
+    paths={}
+    for exe,label in sorted(found.items(),key=lambda pair:tuple(map(int,pair[1].split('.'))) if pair[1] else (),reverse=True):
+        ident='H_'+hashlib.sha256(str(exe).encode()).hexdigest()[:16]
+        title='Houdini '+(label or exe.parent.parent.name)
+        if list(found.values()).count(label)>1:title+='  ('+str(exe.parent.parent)+')'
+        items.append((ident,title,str(exe)))
+        paths[ident]=exe
+        if exe==preferred:default=ident
+    if not items:items=[('NONE','No Houdini installation found','Install Houdini or configure JD_HYTHON and restart Blender')]
+    return items,paths,default if preferred else items[0][0]
+
+JD_HOU_ITEMS,JD_HOU_PATHS,JD_HOU_DEFAULT=jd_houdini_installs()
+
+
 class JD_OT_component(bpy.types.Operator):
     bl_idname='wm.jd_component'
     bl_label='Export USD + Houdini Component'
     asset:bpy.props.StringProperty(name='Asset',default='Asset')
-    hython:bpy.props.StringProperty(name='Hython',subtype='FILE_PATH')
+    houdini_version:bpy.props.EnumProperty(name='Houdini',items=JD_HOU_ITEMS,default=JD_HOU_DEFAULT)
+    hython:bpy.props.StringProperty(name='Hython',options={'HIDDEN','SKIP_SAVE'})
     selection:bpy.props.BoolProperty(name='Selected meshes only',default=False)
     open_hip:bpy.props.BoolProperty(name='Open HIP in new Houdini session',default=False)
     export_version:bpy.props.StringProperty(name='Export version',options={'SKIP_SAVE'},description='Output folder only, e.g. v010')
@@ -184,7 +229,7 @@ class JD_OT_component(bpy.types.Operator):
             self.report({'ERROR'},str(e))
             return {'CANCELLED'}
         self.asset=jd_id(Path(bpy.data.filepath).stem.split('_model')[0])
-        self.hython=os.environ.get('JD_HYTHON','C:/Program Files/Side Effects Software/Houdini 22.0.508/bin/hython.exe')
+        self.hython=''
         return context.window_manager.invoke_props_dialog(self,width=540)
     def draw(self,context):
         box=self.layout.box()
@@ -210,11 +255,15 @@ class JD_OT_component(bpy.types.Operator):
         box.label(text=str(folder),icon='FILE_FOLDER')
         if (folder/'manifest.json').exists():
             self.layout.label(text='Re-export replaces USD, textures and HIP in this version.',icon='INFO')
-        for k in ('asset','hython','selection','open_hip'):self.layout.prop(self,k)
+        self.layout.prop(self,'asset')
+        self.layout.prop(self,'houdini_version')
+        if not JD_HOU_PATHS:
+            self.layout.label(text='Install Houdini or set JD_HYTHON and restart Blender.',icon='ERROR')
+        for k in ('selection','open_hip'):self.layout.prop(self,k)
     def execute(self,context):
         try:
-            hy=Path(bpy.path.abspath(self.hython))
-            if not hy.is_file() or hy.name.lower() not in ('hython.exe','hython'):raise ValueError('Select Houdini hython.exe')
+            hy=Path(bpy.path.abspath(self.hython)) if self.hython else JD_HOU_PATHS.get(self.houdini_version)
+            if not hy or not hy.is_file() or hy.name.lower() not in ('hython.exe','hython'):raise ValueError('Houdini unavailable. Check installation and restart Blender.')
             folder=jd_destination(bpy.data.filepath,self.export_version if self.properties.is_property_set('export_version') else None)
             asset=jd_id(self.asset)
             if asset[0].isdigit():asset='A_'+asset
